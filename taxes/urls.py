@@ -1,5 +1,6 @@
 from django.urls import path
 
+from . import chat_review_views as chat_reviews
 from . import monthly_source_views as monthly_sources
 from . import recipient_identity_views as recipient_identity
 from . import source_review_views, views
@@ -41,6 +42,18 @@ urlpatterns = [
     ),
     path("annual/", views.annual, name="annual"),
     path("chat/", views.chat, name="chat"),
+    path("chat/reviews/new/", chat_reviews.chat_review_request, name="chat_review_request"),
+    path(
+        "chat/reviews/submit/",
+        chat_reviews.chat_review_submit,
+        name="chat_review_submit",
+    ),
+    path("chat/reviews/", chat_reviews.chat_review_inbox, name="chat_review_inbox"),
+    path(
+        "chat/reviews/<int:pk>/",
+        chat_reviews.chat_review_detail,
+        name="chat_review_detail",
+    ),
     path("api/chat/", views.chat_api, name="chat_api"),
     path(
         "api/conversations/<uuid:conversation_id>/",

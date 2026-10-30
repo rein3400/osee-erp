@@ -33,7 +33,7 @@ class ValidatedModel(models.Model):
     objects = TaxValidatedQuerySet.as_manager()
 
     def save(self, *args, **kwargs):
-        if self.pk and self.organization_id:
+        if self.pk is not None and self.organization_id is not None:
             original = (
                 type(self)
                 .objects.filter(pk=self.pk)
@@ -1000,6 +1000,12 @@ class ChatQuota(models.Model):
     count = models.PositiveIntegerField(default=0)
 
 
+from .chat_review_models import (
+    TaxChatReviewEvent as TaxChatReviewEvent,
+)
+from .chat_review_models import (
+    TaxChatReviewRequest as TaxChatReviewRequest,
+)
 from .monthly_source_models import (
     MonthlyFiscalApproval as MonthlyFiscalApproval,
 )

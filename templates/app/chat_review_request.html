@@ -1,0 +1,22 @@
+{% extends 'base.html' %}{% block title %}Minta pemeriksaan internal{% endblock %}{% block content %}
+<div class="page-heading"><div><a class="back-link" href="{% url 'taxes:chat' %}">← Kembali ke chat</a><h1>Minta pemeriksaan</h1><p>{{ legal_note }}</p></div></div>
+<div class="form-layout"><section class="panel form-panel">
+<div class="info-strip"><span><strong>Panduan internal.</strong> Penerima bernama hanya mencatat arahan; ini bukan persetujuan pajak formal, bukan pembayaran, bukan pelaporan (filing), dan tidak mengirim pesan keluar otomatis.</span></div>
+<h2>Jawaban yang dimintakan pemeriksaan</h2>
+<blockquote class="chat-quote">{{ message.content }}</blockquote>
+{% if not has_recipients %}
+<div class="message message-error" role="alert">Belum ada peninjau aktif di perusahaan ini. Minta Owner menyiapkan peran Owner, Finance, atau Peninjau lain dahulu; permintaan tidak ditugaskan otomatis.</div>
+{% endif %}
+<form method="post" novalidate>{% csrf_token %}
+{% if form.non_field_errors %}<div class="message message-error" role="alert">{{ form.non_field_errors }}</div>{% endif %}
+{{ form.assistant_message }}
+<div class="form-fields">
+<div class="field"><span class="field-label">{{ form.question_message.label }} (wajib)</span>{{ form.question_message }}{% if form.question_message.errors %}<span class="field-error">{{ form.question_message.errors }}</span>{% endif %}<p class="field-help">Hanya pertanyaan dari percakapan pribadi yang sama. Seluruh percakapan tidak ikut terkirim.</p></div>
+<div class="field"><span class="field-label">{{ form.source_ids.label }} (wajib)</span>{{ form.source_ids }}{% if form.source_ids.errors %}<span class="field-error">{{ form.source_ids.errors }}</span>{% endif %}<p class="field-help">Hanya kartu terpilih yang dikirim; bukti lain pada jawaban tidak ikut terkirim.</p></div>
+<div class="field"><label for="{{ form.recipient.id_for_label }}">{{ form.recipient.label }} (wajib)</label>{{ form.recipient }}{% if form.recipient.errors %}<span class="field-error">{{ form.recipient.errors }}</span>{% endif %}</div>
+<div class="field"><label for="{{ form.note.id_for_label }}">{{ form.note.label }}</label>{{ form.note }}{% if form.note.errors %}<span class="field-error">{{ form.note.errors }}</span>{% endif %}</div>
+</div>
+<div class="form-actions"><a class="button button-secondary" href="{% url 'taxes:chat' %}">Batal</a><button type="submit" class="button button-primary">Lihat pratinjau</button></div>
+</form>
+</section></div>
+{% endblock %}

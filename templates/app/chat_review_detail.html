@@ -1,0 +1,25 @@
+{% extends 'base.html' %}{% block title %}Detail pemeriksaan internal{% endblock %}{% block content %}
+<div class="page-heading"><div><a class="back-link" href="{% url 'taxes:chat_review_inbox' %}">← Kembali ke antrean</a><h1>Detail pemeriksaan</h1><p>{{ legal_note }}</p></div></div>
+<div class="form-layout"><section class="panel form-panel">
+<p><strong>Status:</strong> {{ review.get_status_display }} · <strong>Peminta:</strong> {{ review.requester.get_username }} · <strong>Penerima:</strong> {{ review.recipient.get_username }}</p>
+<h2>Pertanyaan terpilih</h2>
+<blockquote class="chat-quote">{{ review.question_snapshot }}</blockquote>
+<h2>Jawaban tersimpan</h2>
+<blockquote class="chat-quote">{{ review.answer_snapshot }}</blockquote>
+<h2>Bukti terpilih</h2>
+<ul class="review-sources">{% for source in review.sources_snapshot %}<li><strong>{{ source.title }}</strong>{% if source.article %}<br><span>{{ source.article }}</span>{% endif %}{% if source.reviewed_on %}<br><span>Ditinjau {{ source.reviewed_on }}</span>{% endif %}</li>{% endfor %}</ul>
+{% if review.note %}<h2>Catatan peminta</h2><blockquote class="chat-quote">{{ review.note }}</blockquote>{% endif %}
+<h2>Riwayat panduan</h2>
+<ul>{% for event in events %}<li>{{ event.created_at }} — {{ event.get_action_display }}{% if event.actor %} oleh {{ event.actor.get_username }}{% endif %}{% if event.detail.state %} ({{ event.detail.state }}){% endif %}{% if event.detail.note %}: {{ event.detail.note }}{% endif %}</li>{% empty %}<li>Belum ada catatan.</li>{% endfor %}</ul>
+{% if is_recipient %}
+<h2>Catat panduan internal</h2>
+<p class="field-help">Hanya arahan internal. Formulir ini tidak memberikan persetujuan pajak formal, tidak membayar, tidak melaporkan, dan tidak mengirim pesan keluar.</p>
+<form method="post">{% csrf_token %}
+{% if guidance_form.non_field_errors %}<div class="message message-error" role="alert">{{ guidance_form.non_field_errors }}</div>{% endif %}
+<div class="field"><label for="{{ guidance_form.guidance_state.id_for_label }}">{{ guidance_form.guidance_state.label }} (wajib)</label>{{ guidance_form.guidance_state }}{% if guidance_form.guidance_state.errors %}<span class="field-error">{{ guidance_form.guidance_state.errors }}</span>{% endif %}</div>
+<div class="field"><label for="{{ guidance_form.guidance_note.id_for_label }}">{{ guidance_form.guidance_note.label }}</label>{{ guidance_form.guidance_note }}{% if guidance_form.guidance_note.errors %}<span class="field-error">{{ guidance_form.guidance_note.errors }}</span>{% endif %}</div>
+<div class="form-actions"><button type="submit" class="button button-primary">Simpan panduan</button></div>
+</form>
+{% endif %}
+</section></div>
+{% endblock %}

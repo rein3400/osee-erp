@@ -106,6 +106,21 @@ document.addEventListener('DOMContentLoaded', () => {
         body.append(followups);
       }
       if (message.notice) body.append(element('span', 'chat-mode', message.notice));
+      const reviewId = Number.isInteger(message.id)
+        ? message.id
+        : (Number.isInteger(message.message_id) ? message.message_id : null);
+      if (reviewId !== null && typeof chat.dataset.reviewNewUrl === 'string' && chat.dataset.reviewNewUrl) {
+        try {
+          const reviewUrl = new URL(chat.dataset.reviewNewUrl, window.location.origin);
+          if (reviewUrl.origin === window.location.origin) {
+            reviewUrl.searchParams.set('message_id', String(reviewId));
+            const reviewLink = element('a', 'chat-review-link', chat.dataset.reviewLabel || 'Minta pemeriksaan');
+            reviewLink.href = `${reviewUrl.pathname}${reviewUrl.search}`;
+            reviewLink.setAttribute('aria-label', `${chat.dataset.reviewLabel || 'Minta pemeriksaan'} untuk jawaban ini`);
+            body.append(reviewLink);
+          }
+        } catch (_) { /* Invalid review URL configuration renders no link. */ }
+      }
     }
     row.append(body);
     history.append(row);
