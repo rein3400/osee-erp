@@ -205,6 +205,44 @@ def post_journal(*, organization, date, source_key, description, entries, actor=
     return result
 
 
+@db_transaction.atomic
+def void_draft_journal(*, organization, journal, reason, actor):
+    """Append-only owner-only remediation for a stuck draft journal blocking period close."""
+    organization = _lock_org(organization)
+    _owner(organization, actor)
+    entry = _scoped(Journal, journal, organization, lock=True)
+    reason_text = _review_text(reason, "Alasan pembatalan jurnal draf", limit=500)
+    if entry.status == "voided":
+        if entry.voided_reason != reason_text:
+            raise ValidationError(
+                "Jurnal draf sudah dibatalkan dengan alasan berbeda."
+            )
+        return entry
+    if entry.status != "draft":
+        raise ValidationError(
+            "Hanya jurnal berstatus draf yang dapat dibatalkan. Jurnal terposting memerlukan jurnal pembalik."
+        )
+    entry.status = "voided"
+    entry.voided_at = timezone.now()
+    entry.voided_reason = reason_text
+    entry._service_transition = True
+    entry.save()
+    record(
+        organization,
+        actor,
+        "finance.journal.draft_voided",
+        obj=entry,
+        detail={"source_key": entry.source_key, "reason": reason_text},
+    )
+    _event(
+        organization,
+        "finance.journal.draft_voided",
+        entry,
+        {"source_key": entry.source_key, "reason": reason_text},
+    )
+    return entry
+
+
 def _resolve_price(organization, party, product, pricing_date):
     versions = PriceVersion.objects.filter(
         organization=organization,
@@ -339,9 +377,10 @@ def create_invoice(
     if approved_override:
         price_version = None
     if not number:
-        sequence = Invoice.objects.filter(organization=organization).count() + 1
-        number = f"INV-{invoice_date:%Y%m}-{sequence:05d}"
+        from core.numbering import next_number
+
         while True:
+            number = next_number(organization, "INV", invoice_date.year)
             reserved = Invoice.objects.filter(
                 organization=organization, number=number
             ).exists()
@@ -354,8 +393,6 @@ def create_invoice(
                     reserved = True
             if not reserved:
                 break
-            sequence += 1
-            number = f"INV-{invoice_date:%Y%m}-{sequence:05d}"
     _opening_document_check(organization, "receivable", party, [number])
     invoice = Invoice.objects.create(
         organization=organization,
@@ -1649,6 +1686,17 @@ def _bank_post(
             "reference": reference,
         },
     )
+    _event(
+        organization,
+        "finance.bank.posted",
+        result,
+        {
+            "kind": kind,
+            "transaction_id": bank_line.pk,
+            "signed_amount": str(signed_amount),
+            "reference": reference,
+        },
+    )
     return result
 
 
@@ -1662,12 +1710,19 @@ def reconcile_bank_adjustment(
     amount = _amount(amount)
     if kind == "bank_fee":
         signed, entries = -amount, [("EXPENSE", amount, ZERO), ("BANK", ZERO, amount)]
+    elif kind == "bank_interest":
+        signed, entries = amount, [("BANK", amount, ZERO), ("OTHER_INCOME", ZERO, amount)]
+    elif kind == "bank_interest_tax":
+        signed, entries = -amount, [
+            ("BANK_INTEREST_TAX", amount, ZERO),
+            ("BANK", ZERO, amount),
+        ]
     elif kind == "owner_funding":
         _owner(organization, actor)
         signed, entries = amount, [("BANK", amount, ZERO), ("EQUITY", ZERO, amount)]
     else:
         raise ValidationError(
-            "Pilih biaya bank atau setoran modal pemilik; jenis lain memerlukan alur sumber tersendiri."
+            "Pilih biaya bank, bunga bank, pajak bunga bank, atau setoran modal pemilik; jenis lain memerlukan alur sumber tersendiri."
         )
     return _bank_post(
         organization, bank_line, signed, kind, reference, evidence, entries, actor
@@ -1921,6 +1976,12 @@ def record_bank_opening(
             "basis": "Saldo awal bank yang ditinjau pemilik; bukan rekonstruksi AR/AP atau seluruh neraca.",
         },
     )
+    _event(
+        organization,
+        "finance.bank.opening_recorded",
+        result,
+        {"account_id": account.pk, "date": date.isoformat(), "amount": str(amount)},
+    )
     return result
 
 
@@ -1975,6 +2036,12 @@ def release_prepayment(*, organization, bill, date, amount, reference, evidence,
         "finance.prepayment.released",
         obj=result,
         detail={"bill_id": bill.pk, "amount": str(amount)},
+    )
+    _event(
+        organization,
+        "finance.prepayment.released",
+        result,
+        {"bill_id": bill.pk, "date": date.isoformat(), "amount": str(amount)},
     )
     from .budget_adapter import sync_bill_budget
 
@@ -2031,6 +2098,12 @@ def record_customer_advance(
         "finance.customer.advance_received",
         obj=result,
         detail={"party_id": party.pk, "amount": str(amount)},
+    )
+    _event(
+        organization,
+        "finance.customer_advance.recorded",
+        result,
+        {"party_id": party.pk, "amount": str(amount)},
     )
     return result
 
@@ -2100,6 +2173,16 @@ def apply_customer_advance(
         "finance.customer.advance_applied",
         obj=result,
         detail={
+            "invoice_id": invoice.pk,
+            "advance_id": advance.pk,
+            "amount": str(amount),
+        },
+    )
+    _event(
+        organization,
+        "finance.customer_advance.applied",
+        result,
+        {
             "invoice_id": invoice.pk,
             "advance_id": advance.pk,
             "amount": str(amount),
@@ -2189,6 +2272,12 @@ def cancel_invoice(*, organization, invoice, date, reason, actor):
         obj=invoice,
         detail={"date": date.isoformat(), "reason": reason},
     )
+    _event(
+        organization,
+        "finance.invoice.cancelled",
+        invoice,
+        {"date": date.isoformat(), "number": invoice.number},
+    )
     return invoice
 
 
@@ -2266,6 +2355,12 @@ def _customer_refund(
         "finance.customer.refunded",
         obj=result,
         detail={"amount": str(amount), "liability": liability},
+    )
+    _event(
+        organization,
+        "finance.customer_refund.recorded",
+        result,
+        {"amount": str(amount), "liability": liability},
     )
     return result
 
@@ -2419,6 +2514,18 @@ def reconcile_withheld_bill_payment(*, organization, bill, transaction, actor):
             "withholding": str(bill.tax_amount),
         },
     )
+    _event(
+        organization,
+        "finance.bill.withheld_paid",
+        result,
+        {
+            "bill_id": bill.pk,
+            "obligation_id": obligation.pk,
+            "gross": str(bill.amount),
+            "net": str(net),
+            "withholding": str(bill.tax_amount),
+        },
+    )
     from .budget_adapter import sync_bill_budget
 
     sync_bill_budget(organization=organization, bill=bill, actor=actor)
@@ -2512,6 +2619,12 @@ def reconcile_tax_remittance(
             "amount": str(amount),
             "official_evidence_verified": False,
         },
+    )
+    _event(
+        organization,
+        "finance.tax.remitted",
+        result,
+        {"obligation_id": obligation.pk, "amount": str(amount)},
     )
     from .budget_adapter import sync_bill_budget
 

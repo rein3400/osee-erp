@@ -391,9 +391,9 @@ class OpeningBalanceTests(OpeningBalanceFixtures, TestCase):
         self.assertEqual(self.counts(), before)
 
     def test_automatic_ordinary_numbers_skip_reserved_opening_document(self):
-        self.item(source_reference="INV-202609-00001")
+        self.item(source_reference="INV-2026-00001")
         invoice = self.invoice()
-        self.assertEqual(invoice.number, "INV-202609-00002")
+        self.assertEqual(invoice.number, "INV-2026-00002")
         self.assertEqual(
             self.position(OpeningBalanceItem.objects.get())["remaining"], Decimal(300)
         )

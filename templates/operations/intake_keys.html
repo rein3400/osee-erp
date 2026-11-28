@@ -1,0 +1,101 @@
+{% extends 'base.html' %}{% block title %}Kunci integrasi pendaftaran{% endblock %}{% block content %}
+<div class="page-heading">
+  <div>
+    <div class="eyebrow">OPERASIONAL · INTEGRASI WEB</div>
+    <h1>Kunci API pendaftaran<span class="heading-dot">.</span></h1>
+    <p>Hubungkan web pendaftaran (seperti <strong>ibt.osee.co.id / osgli</strong>) ke antrean pemeriksaan Operasional dengan tanda tangan HMAC-SHA256. Data masuk sebagai draf staging dan tidak pernah memposting jurnal keuangan otomatis.</p>
+  </div>
+</div>
+{% include 'operations/nav.html' %}
+
+{% if created_bundle %}
+<section class="panel spaced" style="border-left: 4px solid #15803d;">
+  <div class="panel-heading"><h2>Salin kredensial sekarang (ditampilkan hanya satu kali)</h2></div>
+  <div class="panel-body">
+    <p>Simpan ke environment variable aplikasi web pendaftaran (mis. <code>.env</code> di server <code>osgli</code>). Secret tidak dapat dilihat ulang setelah halaman ini ditutup.</p>
+    <pre style="overflow:auto;padding:12px;border-radius:8px;background:#0f172a;color:#f8fafc;">OSEE_ERP_INTAKE_URL={{ created_bundle.endpoint_url }}
+OSEE_ERP_KEY_ID={{ created_bundle.key.key_id }}
+OSEE_ERP_SECRET={{ created_bundle.raw_secret }}
+OSEE_ERP_SOURCE={{ created_bundle.key.source }}</pre>
+  </div>
+</section>
+{% endif %}
+
+<section class="panel spaced">
+  <div class="panel-heading"><h2>Buat kunci integrasi baru</h2></div>
+  <div class="panel-body">
+    <p>Endpoint penerima: <code>POST {{ endpoint_url }}</code></p>
+    <form method="post">{% csrf_token %}{% include 'marketing/fields.html' %}
+      <button class="button button-primary">Buat kunci baru</button>
+    </form>
+  </div>
+</section>
+
+<section class="panel spaced">
+  <div class="panel-heading"><h2>Daftar kunci integrasi</h2></div>
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th>Nama</th>
+          <th>Sumber</th>
+          <th>Key ID</th>
+          <th>Status</th>
+          <th>Terakhir dipakai</th>
+          <th>Tindakan</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for item in keys %}
+        <tr>
+          <td><strong>{{ item.name }}</strong><br><small class="muted">Dibuat {{ item.created_at|date:'d M Y H:i' }} oleh {{ item.created_by.username }}</small></td>
+          <td><code>{{ item.source }}</code></td>
+          <td><code>{{ item.key_id }}</code></td>
+          <td>{% if item.is_active %}<span class="pill pill-green">Aktif</span>{% else %}<span class="pill pill-gray">Nonaktif ({{ item.revoked_at|date:'d M Y' }})</span>{% endif %}</td>
+          <td>{% if item.last_used_at %}{{ item.last_used_at|date:'d M Y H:i' }}{% else %}<span class="muted">Belum pernah</span>{% endif %}</td>
+          <td>
+            {% if item.is_active %}
+            <form method="post" action="{% url 'operations:intake_key_revoke' item.pk %}">{% csrf_token %}
+              <button class="button button-secondary button-small">Nonaktifkan</button>
+            </form>
+            {% else %}
+            <span class="muted">Diarsipkan</span>
+            {% endif %}
+          </td>
+        </tr>
+        {% empty %}
+        <tr><td colspan="6" class="muted">Belum ada kunci integrasi.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="panel spaced">
+  <div class="panel-heading"><h2>Pengiriman API terbaru</h2></div>
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th>Waktu</th>
+          <th>Sumber</th>
+          <th>Idempotency Key</th>
+          <th>Batch pemeriksaan</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for receipt in recent_receipts %}
+        <tr>
+          <td>{{ receipt.created_at|date:'d M Y H:i' }}</td>
+          <td><code>{{ receipt.source }}</code></td>
+          <td><code>{{ receipt.idempotency_key }}</code></td>
+          <td><a href="{% url 'operations:intake_review' receipt.batch_id %}">Periksa batch #{{ receipt.batch_id }}</a></td>
+        </tr>
+        {% empty %}
+        <tr><td colspan="4" class="muted">Belum ada pengiriman dari aplikasi web.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endblock %}

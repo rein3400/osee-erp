@@ -40,8 +40,8 @@ class UploadForm(forms.Form):
         label="Rekening tujuan", queryset=BankAccount.objects.none()
     )
     file = forms.FileField(
-        label="E-statement Excel / CSV",
-        help_text="Unduhan asli .xlsx, .xls, atau .csv, maksimal 5 MB dan 5.000 transaksi. Tahap ini belum mencatat mutasi.",
+        label="E-statement PDF / Excel / CSV",
+        help_text="Unduhan asli .pdf (e-statement BNI berbasis teks), .xlsx, .xls, atau .csv, maksimal 5 MB dan 5.000 transaksi. Tahap ini belum mencatat mutasi.",
     )
 
     def __init__(self, *args, organization, **kwargs):
@@ -53,11 +53,12 @@ class UploadForm(forms.Form):
     def clean_file(self):
         upload = self.cleaned_data["file"]
         if upload.size > MAX_BYTES or Path(upload.name).suffix.lower() not in {
+            ".pdf",
             ".csv",
             ".xlsx",
             ".xls",
         }:
-            raise ValidationError("Pilih Excel / CSV berukuran maksimal 5 MB.")
+            raise ValidationError("Pilih PDF / Excel / CSV berukuran maksimal 5 MB.")
         return upload
 
 
@@ -174,8 +175,19 @@ def _authorize(request):
 @organization_required
 def upload(request):
     _authorize(request)
+    initial = {}
+    account_param = request.GET.get("account", "")
+    if account_param.isascii() and account_param.isdigit() and len(account_param) <= 18:
+        selected = BankAccount.objects.filter(
+            organization=request.organization, pk=int(account_param)
+        ).first()
+        if selected is not None:
+            initial["account"] = selected.pk
     form = UploadForm(
-        request.POST or None, request.FILES or None, organization=request.organization
+        request.POST or None,
+        request.FILES or None,
+        organization=request.organization,
+        initial=initial,
     )
     if request.method == "POST" and form.is_valid():
         stored_name = None
@@ -261,7 +273,11 @@ def preview(request, pk):
     initial = {
         **suggest_mapping(statement.headers),
         "number_format": "id",
-        "reference_mode": "bank_reference",
+        "reference_mode": (
+            "balance_fingerprint"
+            if statement.original_name.lower().endswith(".pdf")
+            else "bank_reference"
+        ),
         "first_row": 1,
         "last_row": len(statement.rows),
     }

@@ -112,3 +112,50 @@
   .workspace .bank-table .bank-transaction-row { padding-bottom: 0; border-bottom: 0; }
   .workspace .bank-table .bank-action-row { padding-top: 0; }
 }
+
+/* Balance sheet 2-column grid without right-edge clipping */
+.workspace .tax-two-col > * { min-width: 0; }
+.workspace .balance-sheet-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0; }
+.workspace .balance-sheet-grid > .table-wrap { min-width: 0; overflow-x: auto; border-top: 1px solid var(--line); }
+.workspace .balance-sheet-grid > .table-wrap + .table-wrap { border-left: 1px solid var(--line); }
+.workspace .balance-sheet-grid .data-table { width: 100%; table-layout: fixed; }
+.workspace .balance-sheet-grid .data-table th:first-child,
+.workspace .balance-sheet-grid .data-table td:first-child { width: 68%; white-space: normal; overflow-wrap: anywhere; }
+.workspace .balance-sheet-grid .data-table th.num,
+.workspace .balance-sheet-grid .data-table td.num { width: 32%; white-space: nowrap; }
+@media (max-width: 960px) {
+  .workspace .balance-sheet-grid { grid-template-columns: 1fr; }
+  .workspace .balance-sheet-grid > .table-wrap + .table-wrap { border-left: 0; }
+}
+
+/* Responsive bank & bills filter toolbars */
+.workspace .bank-filter-toolbar { flex-wrap: wrap; gap: 12px; align-items: center; }
+.workspace .bank-filter-toolbar .list-search {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+  max-width: 100%; flex: 1 1 320px; justify-content: flex-end;
+  border: 0; background: transparent; padding: 0;
+}
+.workspace .bank-filter-toolbar .list-search select,
+.workspace .bank-filter-toolbar .list-search input[type="month"],
+.workspace .bank-filter-toolbar .list-search input[type="search"] {
+  min-height: 38px; padding: 6px 10px; border: 1px solid var(--line);
+  border-radius: 8px; background: #fff; font-size: 13px; color: var(--ink); max-width: 100%;
+}
+.workspace .bank-filter-toolbar .list-search input[type="search"] { flex: 1 1 180px; min-width: 150px; }
+.workspace .bank-filter-toolbar .list-search .icon { display: none; }
+@media (max-width: 720px) {
+  .workspace .bank-filter-toolbar .list-search { width: 100%; justify-content: stretch; }
+  .workspace .bank-filter-toolbar .list-search select,
+  .workspace .bank-filter-toolbar .list-search input[type="month"],
+  .workspace .bank-filter-toolbar .list-search input[type="search"],
+  .workspace .bank-filter-toolbar .list-search .button { flex: 1 1 100%; width: 100%; }
+}
+
+/* Keep operations nav vertical inside sidebar */
+.main-nav .heading-actions { display: flex; flex-direction: column; gap: 4px; margin: 0; }
+.main-nav .heading-actions .button {
+  display: flex; align-items: center; justify-content: flex-start;
+  width: 100%; background: transparent; border: 0; box-shadow: none;
+  color: var(--muted); font-weight: 500; text-align: left;
+}
+.main-nav .heading-actions .button:hover { background: var(--bg); color: var(--primary); }

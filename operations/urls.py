@@ -1,6 +1,6 @@
 from django.urls import path
 
-from . import course_views, views
+from . import api_intake, course_views, views
 
 app_name = "operations"
 urlpatterns = [
@@ -44,6 +44,12 @@ urlpatterns = [
     ),
     path("sessions/", views.sessions, name="sessions"),
     path("intake/", views.intake_upload, name="intake_upload"),
+    path("intake/keys/", api_intake.intake_keys, name="intake_keys"),
+    path(
+        "intake/keys/<int:pk>/revoke/",
+        api_intake.intake_key_revoke,
+        name="intake_key_revoke",
+    ),
     path("intake/<int:pk>/", views.intake_review, name="intake_review"),
     path("intake/<int:pk>/map/", views.intake_map, name="intake_map"),
 ]

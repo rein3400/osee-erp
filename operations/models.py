@@ -1,9 +1,12 @@
 """Buyer, participant and fulfillment identities, kept separate from bank facts."""
 
+from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 
 from director.models import PlanningRecord
+from finance.models import ScopedModel
 
 
 class OperationRecord(PlanningRecord):
@@ -310,3 +313,87 @@ class IntakeRow(OperationRecord):
         old = self._old()
         if old and old.status != "pending":
             self._unchanged(old, ("normalized", "issues", "status", "registration_id"))
+
+
+class IntakeIntegrationKey(ScopedModel):
+    """Organization-scoped HMAC API credential for staged web registration intake."""
+
+    name = models.CharField(max_length=120)
+    source = models.CharField(max_length=100)
+    key_id = models.CharField(max_length=64, unique=True)
+    secret_encrypted = models.TextField()
+    is_active = models.BooleanField(default=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+"
+    )
+    revoked_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="+",
+    )
+    revoked_at = models.DateTimeField(null=True, blank=True)
+    last_used_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-created_at", "-pk"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["organization", "name"],
+                name="operations_intake_key_org_name",
+            )
+        ]
+
+    def clean(self):
+        super().clean()
+        old = self._old()
+        self._unchanged(
+            old, ("key_id", "source", "secret_encrypted", "created_by_id")
+        )
+        if old and not old.is_active and self.is_active:
+            raise ValidationError(
+                "Kunci yang sudah dinonaktifkan tidak dapat diaktifkan kembali. Buat kunci baru."
+            )
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError(
+            "Kunci integrasi tidak dapat dihapus; nonaktifkan agar jejak audit tetap utuh."
+        )
+
+    def __str__(self):
+        return f"{self.name} ({self.key_id})"
+
+
+class IntakeDeliveryReceipt(ScopedModel):
+    """Append-only idempotency receipt for signed API intake deliveries."""
+
+    source = models.CharField(max_length=100)
+    idempotency_key = models.CharField(max_length=160)
+    payload_sha256 = models.CharField(max_length=64)
+    key = models.ForeignKey(
+        IntakeIntegrationKey, on_delete=models.PROTECT, related_name="receipts"
+    )
+    batch = models.ForeignKey(
+        IntakeBatch, on_delete=models.PROTECT, related_name="delivery_receipts"
+    )
+    scoped_references = ("key", "batch")
+
+    class Meta:
+        ordering = ["-created_at", "-pk"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["organization", "source", "idempotency_key"],
+                name="operations_intake_delivery_idempotency",
+            )
+        ]
+
+    def clean(self):
+        super().clean()
+        old = self._old()
+        self._unchanged(
+            old, ("source", "idempotency_key", "payload_sha256", "key_id", "batch_id")
+        )
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Bukti penerimaan integrasi bersifat append-only.")

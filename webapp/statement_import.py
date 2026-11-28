@@ -86,10 +86,273 @@ def _cell(value):
     return text
 
 
+def _parse_bni_number(token: str) -> Decimal:
+    cleaned = token.strip().replace("\u00a0", "").replace(" ", "")
+    cleaned = re.sub(r"^(?:Rp\.?|IDR)", "", cleaned, flags=re.IGNORECASE)
+    if not cleaned or cleaned == "-":
+        return Decimal("0.00")
+    if re.fullmatch(r"-?\d{1,3}(?:\.\d{3})+(?:,\d{2})?", cleaned) or re.fullmatch(
+        r"-?\d+,\d{2}", cleaned
+    ):
+        normalized = cleaned.replace(".", "").replace(",", ".")
+    elif re.fullmatch(r"-?\d{1,3}(?:,\d{3})+(?:\.\d{2})?", cleaned) or re.fullmatch(
+        r"-?\d+\.\d{2}", cleaned
+    ):
+        normalized = cleaned.replace(",", "")
+    elif re.fullmatch(r"-?\d+", cleaned):
+        normalized = cleaned
+    else:
+        raise ValidationError(
+            "Nominal pada PDF rekening koran tidak dapat dibaca secara pasti."
+        )
+    try:
+        value = Decimal(normalized).quantize(Decimal("0.01"))
+    except (InvalidOperation, ValueError) as exc:
+        raise ValidationError(
+            "Nominal pada PDF rekening koran tidak valid."
+        ) from exc
+    if not value.is_finite() or abs(value) > Decimal("9999999999999999.99"):
+        raise ValidationError("Nominal pada PDF melebihi batas wajar.")
+    return value
+
+
+def _format_id_money(amount: Decimal) -> str:
+    sign = "-" if amount < 0 else ""
+    whole, frac = f"{abs(amount):.2f}".split(".")
+    grouped = f"{int(whole):,}".replace(",", ".")
+    return f"{sign}{grouped},{frac}"
+
+
+_BNI_DATE_RE = re.compile(
+    r"^(?P<date>\d{2}[/-]\d{2}[/-]\d{4}(?:\s+\d{2}:\d{2}:\d{2})?)\s+(?P<rest>.+)$"
+)
+_BNI_DK_TAIL_RE = re.compile(
+    r"^(?P<desc>.+?)\s+(?P<amount>\d[\d.,]*)\s+(?P<dir>[DKC])\s+(?P<balance>-?\d[\d.,]*)$",
+    re.IGNORECASE,
+)
+_BNI_TWO_COL_TAIL_RE = re.compile(
+    r"^(?P<desc>.+?)\s+(?P<debit>-|\d[\d.,]*)\s+(?P<credit>-|\d[\d.,]*)\s+(?P<balance>-?\d[\d.,]*)$"
+)
+_BNI_SUMMARY_PATTERNS = {
+    "opening": re.compile(
+        r"(?:saldo\s+awal|opening\s+balance|beginning\s+balance)\s*[:=]?\s*(?:Rp\.?|IDR)?\s*(-?\d[\d.,]*)",
+        re.IGNORECASE,
+    ),
+    "ending": re.compile(
+        r"(?:saldo\s+akhir|ending\s+balance|closing\s+balance)\s*[:=]?\s*(?:Rp\.?|IDR)?\s*(-?\d[\d.,]*)",
+        re.IGNORECASE,
+    ),
+    "total_debit": re.compile(
+        r"(?:total\s+(?:debet|debit|mutasi\s+debet|mutasi\s+debit))\s*[:=]?\s*(?:Rp\.?|IDR)?\s*(\d[\d.,]*)",
+        re.IGNORECASE,
+    ),
+    "total_credit": re.compile(
+        r"(?:total\s+(?:kredit|credit|mutasi\s+kredit|mutasi\s+credit))\s*[:=]?\s*(?:Rp\.?|IDR)?\s*(\d[\d.,]*)",
+        re.IGNORECASE,
+    ),
+}
+_BNI_HEADER_NOISE_RE = re.compile(
+    r"^(?:halaman|page|rekening\s+koran|account\s+statement|pt\s+bank\s+negara|tanggal\s+transaksi|posting\s+date|mata\s+uang|currency|periode|period|nomor\s+rekening|account\s+number|cabang|branch|saldo\s+awal|saldo\s+akhir|total\s+debet|total\s+debit|total\s+kredit|total\s+credit|opening\s+balance|ending\s+balance|closing\s+balance)\b",
+    re.IGNORECASE,
+)
+
+
+def _extract_pdf_lines(page) -> list[str]:
+    """Extract logical lines ordered top-to-bottom using pypdf coordinate visitor."""
+    fragments: list[tuple[float, float, str]] = []
+
+    def _visitor(text, cm, tm, font_dict, font_size):
+        if text and text.strip():
+            fragments.append((round(float(tm[5]), 1), float(tm[4]), text.strip()))
+
+    try:
+        page.extract_text(visitor_text=_visitor)
+    except (KeyError, ValueError, TypeError):
+        return []
+    if fragments:
+        # Group fragments within ~3pt vertical tolerance into visual lines.
+        fragments.sort(key=lambda item: (-item[0], item[1]))
+        grouped: list[tuple[float, list[tuple[float, str]]]] = []
+        for y_pos, x_pos, piece in fragments:
+            if grouped and abs(grouped[-1][0] - y_pos) <= 3.0:
+                grouped[-1][1].append((x_pos, piece))
+            else:
+                grouped.append((y_pos, [(x_pos, piece)]))
+        lines = []
+        for _y, row_pieces in grouped:
+            row_pieces.sort(key=lambda item: item[0])
+            line = " ".join(piece for _x, piece in row_pieces).strip()
+            if line:
+                lines.append(line)
+        if lines:
+            return lines
+    if "/Contents" not in page:
+        return []
+    try:
+        fallback = page.extract_text(extraction_mode="layout") or ""
+    except (KeyError, ValueError, TypeError):
+        try:
+            fallback = page.extract_text() or ""
+        except Exception:
+            return []
+    return [" ".join(line.split()) for line in fallback.splitlines() if line.strip()]
+
+
+def read_bni_pdf_statement(content: bytes):
+    """Parse text-based BNI e-statement PDF with mandatory Rp0 running-balance check.
+
+    Fails closed on encrypted/active PDFs, scanned image-only PDFs, unrecognized
+    layouts, or any running-balance/summary mismatch.
+    """
+    from pypdf import PdfReader
+
+    from evidence.services import validate_pdf_content
+
+    validate_pdf_content(content, max_pages=200)
+    try:
+        reader = PdfReader(io.BytesIO(content), strict=True)
+    except Exception as exc:
+        raise ValidationError(
+            "PDF rekening koran tidak dapat dibaca. Gunakan PDF asli dari bank."
+        ) from exc
+
+    all_lines: list[str] = []
+    for page in reader.pages:
+        all_lines.extend(_extract_pdf_lines(page))
+    if not all_lines:
+        raise ValidationError(
+            "PDF tidak berisi teks yang dapat dibaca (kemungkinan hasil scan gambar). "
+            "Unduh e-statement PDF asli (teks) atau format Excel/CSV dari internet banking."
+        )
+
+    summary_values: dict[str, Decimal] = {}
+    for line in all_lines:
+        for key, pattern in _BNI_SUMMARY_PATTERNS.items():
+            if key not in summary_values:
+                match = pattern.search(line)
+                if match:
+                    try:
+                        summary_values[key] = _parse_bni_number(match.group(1))
+                    except ValidationError:
+                        pass
+
+    parsed_rows: list[dict] = []
+    for line in all_lines:
+        if _BNI_HEADER_NOISE_RE.match(line):
+            continue
+        date_match = _BNI_DATE_RE.match(line)
+        if date_match:
+            raw_date = date_match.group("date").replace("-", "/")
+            rest = date_match.group("rest").strip()
+            dk_match = _BNI_DK_TAIL_RE.match(rest)
+            two_col_match = None if dk_match else _BNI_TWO_COL_TAIL_RE.match(rest)
+            if dk_match:
+                desc = dk_match.group("desc").strip()
+                amt = _parse_bni_number(dk_match.group("amount"))
+                direction = dk_match.group("dir").upper()
+                bal = _parse_bni_number(dk_match.group("balance"))
+                debit = amt if direction == "D" else Decimal("0.00")
+                credit = amt if direction in {"K", "C"} else Decimal("0.00")
+            elif two_col_match:
+                desc = two_col_match.group("desc").strip()
+                debit = _parse_bni_number(two_col_match.group("debit"))
+                credit = _parse_bni_number(two_col_match.group("credit"))
+                bal = _parse_bni_number(two_col_match.group("balance"))
+            else:
+                raise ValidationError(
+                    "Format kolom transaksi pada PDF belum sesuai pola e-statement BNI. "
+                    "Gunakan PDF e-statement BNI standar atau ekspor Excel/CSV."
+                )
+            if debit < 0 or credit < 0 or (debit and credit) or (not debit and not credit):
+                raise ValidationError(
+                    "Baris PDF memiliki debit/kredit tidak valid. Periksa e-statement asli."
+                )
+            parsed_rows.append(
+                {
+                    "date": raw_date,
+                    "description": desc,
+                    "debit": debit,
+                    "credit": credit,
+                    "balance": bal,
+                }
+            )
+            if len(parsed_rows) > MAX_ROWS:
+                raise ValidationError(
+                    "Maksimum 5.000 transaksi per impor. Pecah PDF menurut periode."
+                )
+        elif parsed_rows:
+            # Multi-line description continuation (ignore stray page numbers like "1 / 58")
+            if re.fullmatch(r"\d+(?:\s*/\s*\d+)?", line):
+                continue
+            if len(parsed_rows[-1]["description"]) + len(line) + 1 <= 500:
+                parsed_rows[-1]["description"] = (
+                    f"{parsed_rows[-1]['description']} {line}".strip()
+                )
+
+    if not parsed_rows:
+        raise ValidationError(
+            "Tidak ditemukan baris transaksi berformat BNI pada PDF. "
+            "Pastikan file adalah e-statement PDF teks asli atau gunakan Excel/CSV."
+        )
+
+    # Mandatory mathematical running-balance reconciliation (fail-closed, zero tolerance).
+    first = parsed_rows[0]
+    inferred_opening = first["balance"] - first["credit"] + first["debit"]
+    if "opening" in summary_values and summary_values["opening"] != inferred_opening:
+        raise ValidationError(
+            "Pemeriksaan saldo awal PDF tidak cocok dengan baris transaksi pertama "
+            "(selisih bukan Rp0). Impor PDF dibatalkan demi keamanan data."
+        )
+    running = inferred_opening
+    total_debit = Decimal("0.00")
+    total_credit = Decimal("0.00")
+    for idx, item in enumerate(parsed_rows, 1):
+        running = running + item["credit"] - item["debit"]
+        if running != item["balance"]:
+            raise ValidationError(
+                f"Rekonsiliasi saldo berjalan PDF gagal pada transaksi ke-{idx} "
+                "(selisih bukan Rp0). Gunakan Excel/CSV atau periksa PDF sumber."
+            )
+        total_debit += item["debit"]
+        total_credit += item["credit"]
+
+    if "total_debit" in summary_values and summary_values["total_debit"] != total_debit:
+        raise ValidationError(
+            "Total debit pada ringkasan PDF tidak cocok dengan jumlah baris transaksi."
+        )
+    if (
+        "total_credit" in summary_values
+        and summary_values["total_credit"] != total_credit
+    ):
+        raise ValidationError(
+            "Total kredit pada ringkasan PDF tidak cocok dengan jumlah baris transaksi."
+        )
+    if "ending" in summary_values and summary_values["ending"] != running:
+        raise ValidationError(
+            "Saldo akhir pada ringkasan PDF tidak cocok dengan saldo transaksi terakhir."
+        )
+
+    headers = ["Tanggal", "Keterangan", "Debit", "Kredit", "Saldo", "Mata Uang"]
+    rows = [
+        [
+            item["date"],
+            item["description"][:500],
+            _format_id_money(item["debit"]) if item["debit"] else "",
+            _format_id_money(item["credit"]) if item["credit"] else "",
+            _format_id_money(item["balance"]),
+            "IDR",
+        ]
+        for item in parsed_rows
+    ]
+    return headers, rows
+
+
 def read_statement(content, filename):
     if len(content) > MAX_BYTES or not content:
         raise ValidationError("Pilih file berukuran 1 byte sampai 5 MB.")
     extension = filename.rsplit(".", 1)[-1].lower()
+    if extension == "pdf":
+        return read_bni_pdf_statement(content)
     raw = []
     if extension == "csv":
         try:
@@ -177,7 +440,7 @@ def read_statement(content, filename):
                 "Excel .xls tidak dapat dibaca. Coba unduh ulang sebagai Excel asli atau CSV; file HTML yang dinamai .xls belum didukung."
             ) from exc
     else:
-        raise ValidationError("Format yang didukung: .csv, .xlsx, atau .xls.")
+        raise ValidationError("Format yang didukung: .pdf, .csv, .xlsx, atau .xls.")
     if not raw or any(len(row) > MAX_COLUMNS for row in raw):
         raise ValidationError("File kosong atau memiliki lebih dari 50 kolom.")
     header_index = next(

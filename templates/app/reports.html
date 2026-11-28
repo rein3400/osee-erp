@@ -1,1 +1,151 @@
-{% extends 'base.html' %}{% load finance_format %}{% block title %}Laporan{% endblock %}{% block content %}{% include 'imports/context_note.html' %}<div class="page-heading"><div><div class="eyebrow">LAPORAN BULANAN</div><h1>Laporan keuangan<span class="heading-dot">.</span></h1><p>Pilih bulan, periksa angka dan pekerjaan yang belum selesai, lalu unduh laporan.</p></div><form class="period-form" method="get" action="{% url 'reports' %}"><label for="report-period">Periode</label><input id="report-period" type="month" name="period" value="{{ period }}" required><button class="button button-secondary" type="submit">Tampilkan</button></form></div><div class="report-grid"><article class="panel report-stat"><h3>Pendapatan</h3><strong>{{ reports.revenue|default:0|money }}</strong><p>{{ reports.period_label }}</p></article><article class="panel report-stat"><h3>Biaya</h3><strong>{{ reports.costs|default:0|money }}</strong><p>Berdasarkan transaksi yang sudah dibukukan</p></article><article class="panel report-stat"><h3>Hasil usaha</h3><strong class="green-text">{{ reports.profit|default:0|money }}</strong><p>Pendapatan dikurangi biaya, sebelum pajak penghasilan</p></article></div>{% include 'app/report_opening_balances.html' %}<div class="tax-two-col"><section class="panel"><div class="panel-heading"><div><h2>Kesiapan penutupan buku</h2><p>{{ reports.period_label }}</p></div>{% if reports.closed %}<span class="pill pill-green">Periode ditutup</span>{% else %}<span class="pill pill-amber">Periode terbuka</span>{% endif %}</div>{% if reports.blockers %}<ul class="checklist">{% for blocker in reports.blockers %}<li><span class="check-icon">{% include 'app/icons.html' with name='alert' %}</span><div><strong>{{ blocker }}</strong><p>Selesaikan pemeriksaan sebelum periode dapat ditutup.</p></div></li>{% endfor %}</ul>{% else %}<div class="panel-body"><p class="small">{% if reports.closed %}Periode sudah dikunci. Pembukuan mengikuti kebijakan koreksi yang berlaku.{% else %}Pemeriksaan otomatis tidak menemukan penghalang. Periksa laporan sebelum menutup buku.{% endif %}</p></div>{% endif %}{% if can_close and not reports.closed and not reports.blockers %}<div class="panel-body"><form method="post" action="{% url 'close_month' %}" data-confirm="Tutup dan kunci periode ini? Jurnal baru pada periode tertutup akan ditolak.">{% csrf_token %}<input type="hidden" name="period" value="{{ period }}"><button type="submit" class="button button-primary">{% include 'app/icons.html' with name='lock' %}Tutup periode {{ reports.period_label }}</button></form></div>{% endif %}</section><section class="panel"><div class="panel-heading"><h2>Unduh laporan</h2></div><div class="panel-body"><p class="small">Gunakan ekspor untuk pemeriksaan dan arsip internal.</p><div class="report-links spaced">{% for export in reports.exports %}<a class="button button-secondary" href="{{ export.url }}">{% include 'app/icons.html' with name='download' %}{{ export.label }}</a>{% empty %}<a href="{% url 'taxes:export' %}?period={{ period }}" class="button button-secondary">{% include 'app/icons.html' with name='download' %}Kertas kerja pajak</a>{% endfor %}</div></div></section></div><section class="panel"><div class="panel-heading"><div><h2>Rincian pembukuan (neraca saldo)</h2><p>Saldo setiap akun dari transaksi yang sudah dibukukan. Total debit dan kredit harus sama.</p></div><span class="pill {% if reports.debit_total == reports.credit_total %}pill-green{% else %}pill-red{% endif %}">{% if reports.debit_total == reports.credit_total %}Debit = kredit{% else %}Perlu pemeriksaan{% endif %}</span></div><div class="table-wrap"><table class="data-table"><thead><tr><th>Kode akun</th><th>Nama akun</th><th class="num">Debit</th><th class="num">Kredit</th></tr></thead><tbody>{% for row in reports.trial_balance %}<tr><td class="muted">{{ row.account.code }}</td><td><strong>{{ row.account.name }}</strong></td><td class="num">{{ row.debit|money }}</td><td class="num">{{ row.credit|money }}</td></tr>{% empty %}<tr><td colspan="4"><div class="empty-state"><span>{% include 'app/icons.html' with name='book' %}</span><h3>Belum ada jurnal dalam periode ini</h3><p>Jurnal terbentuk dari transaksi yang sudah disahkan dan diposting.</p><a class="button button-secondary" href="{% url 'sales' %}">Buka penjualan</a></div></td></tr>{% endfor %}{% if reports.trial_balance %}<tr class="total-row"><td colspan="2">Total</td><td class="num">{{ reports.debit_total|money }}</td><td class="num">{{ reports.credit_total|money }}</td></tr>{% endif %}</tbody></table></div></section>{% endblock %}
+{% extends 'base.html' %}{% load finance_format %}{% block title %}Laporan{% endblock %}{% block content %}{% include 'imports/context_note.html' %}
+<div class="page-heading">
+  <div>
+    <div class="eyebrow">LAPORAN BULANAN</div>
+    <h1>Laporan keuangan<span class="heading-dot">.</span></h1>
+    <p>Pilih bulan, periksa Laba Rugi, Neraca, Arus Kas, dan Buku Besar, lalu unduh laporan.</p>
+  </div>
+  <form class="period-form" method="get" action="{% url 'reports' %}">
+    <label for="report-period">Periode</label>
+    <input id="report-period" type="month" name="period" value="{{ period }}" required>
+    <button class="button button-secondary" type="submit">Tampilkan</button>
+  </form>
+</div>
+<div class="list-toolbar">
+  <nav class="tab-nav" aria-label="Bagian laporan keuangan">
+    <a href="#laba-rugi" class="active">Laba Rugi</a>
+    <a href="#neraca">Neraca</a>
+    <a href="#arus-kas">Arus Kas</a>
+    <a href="#neraca-saldo">Neraca Saldo &amp; Buku Besar</a>
+  </nav>
+</div>
+<div class="report-grid">
+  <article class="panel report-stat"><h3>Pendapatan</h3><strong>{{ reports.revenue|default:0|money }}</strong><p>{{ reports.period_label }}</p></article>
+  <article class="panel report-stat"><h3>Biaya</h3><strong>{{ reports.costs|default:0|money }}</strong><p>Berdasarkan transaksi yang sudah dibukukan</p></article>
+  <article class="panel report-stat"><h3>Hasil usaha</h3><strong class="green-text">{{ reports.profit|default:0|money }}</strong><p>Pendapatan dikurangi biaya, sebelum pajak penghasilan</p></article>
+</div>
+{% include 'app/report_opening_balances.html' %}
+<div class="tax-two-col">
+  <section class="panel">
+    <div class="panel-heading"><div><h2>Kesiapan penutupan buku</h2><p>{{ reports.period_label }}</p></div>{% if reports.closed %}<span class="pill pill-green">Periode ditutup</span>{% else %}<span class="pill pill-amber">Periode terbuka</span>{% endif %}</div>
+    {% if reports.blockers %}<ul class="checklist">{% for blocker in reports.blockers %}<li><span class="check-icon">{% include 'app/icons.html' with name='alert' %}</span><div><strong>{{ blocker }}</strong><p>Selesaikan pemeriksaan sebelum periode dapat ditutup.</p></div></li>{% endfor %}</ul>{% else %}<div class="panel-body"><p class="small">{% if reports.closed %}Periode sudah dikunci. Pembukuan mengikuti kebijakan koreksi yang berlaku.{% else %}Pemeriksaan otomatis tidak menemukan penghalang. Periksa laporan sebelum menutup buku.{% endif %}</p></div>{% endif %}
+    {% if can_close and not reports.closed and not reports.blockers %}<div class="panel-body"><form method="post" action="{% url 'close_month' %}" data-confirm="Tutup dan kunci periode ini? Jurnal baru pada periode tertutup akan ditolak.">{% csrf_token %}<input type="hidden" name="period" value="{{ period }}"><button type="submit" class="button button-primary">{% include 'app/icons.html' with name='lock' %}Tutup periode {{ reports.period_label }}</button></form></div>{% endif %}
+  </section>
+  <section class="panel">
+    <div class="panel-heading"><h2>Unduh laporan</h2></div>
+    <div class="panel-body">
+      <p class="small">Gunakan ekspor XLSX, PDF, atau CSV untuk pemeriksaan dan arsip internal.</p>
+      <div class="report-links spaced">{% for export in reports.exports %}<a class="button button-secondary" href="{{ export.url }}">{% include 'app/icons.html' with name='download' %}{{ export.label }}</a>{% empty %}<a href="{% url 'taxes:export' %}?period={{ period }}" class="button button-secondary">{% include 'app/icons.html' with name='download' %}Kertas kerja pajak</a>{% endfor %}</div>
+    </div>
+  </section>
+</div>
+
+<section class="panel spaced" id="laba-rugi">
+  <div class="panel-heading">
+    <div><h2>Laba Rugi komersial</h2><p>{{ reports.period_label }} · Memisahkan hasil usaha operasional dari bunga bank dan pajak.</p></div>
+    <span class="pill pill-gray">Laba bersih: {{ reports.income_statement.net_profit|money }}</span>
+  </div>
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead><tr><th>Bagian</th><th>Akun</th><th class="num">Nominal</th></tr></thead>
+      <tbody>
+        {% for row in reports.income_statement.rows %}
+        <tr>
+          <td class="muted">{{ row.section }}</td>
+          <td><a class="table-link" href="{% url 'report_ledger' row.code %}?period={{ period }}">{{ row.code }} · {{ row.name }}</a></td>
+          <td class="num">{{ row.amount|money }}</td>
+        </tr>
+        {% endfor %}
+        <tr class="total-row"><td colspan="2">Laba usaha operasional</td><td class="num">{{ reports.income_statement.operating_profit|money }}</td></tr>
+        <tr class="total-row"><td colspan="2">Pendapatan / (beban) non-operasional bersih</td><td class="num">{{ reports.income_statement.non_operating_net|money }}</td></tr>
+        <tr class="total-row"><td colspan="2">Laba bersih komersial periode ini</td><td class="num">{{ reports.income_statement.net_profit|money }}</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="panel spaced" id="neraca">
+  <div class="panel-heading">
+    <div><h2>Neraca (posisi keuangan)</h2><p>Posisi akumulatif per akhir {{ reports.period_label }}.</p></div>
+    <span class="pill {% if reports.balance_sheet.is_balanced %}pill-green{% else %}pill-red{% endif %}">{% if reports.balance_sheet.is_balanced %}Aset = Kewajiban + Ekuitas{% else %}Selisih {{ reports.balance_sheet.difference|money }}{% endif %}</span>
+  </div>
+  <div class="balance-sheet-grid">
+    <div class="table-wrap">
+      <table class="data-table">
+        <thead><tr><th>Aset</th><th class="num">Saldo</th></tr></thead>
+        <tbody>
+          {% for row in reports.balance_sheet.assets %}
+          <tr><td><a class="table-link" href="{% url 'report_ledger' row.code %}?period={{ period }}">{{ row.code }} · {{ row.name }}</a></td><td class="num">{{ row.amount|money }}</td></tr>
+          {% endfor %}
+          <tr class="total-row"><td>Total Aset</td><td class="num">{{ reports.balance_sheet.total_assets|money }}</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="table-wrap">
+      <table class="data-table">
+        <thead><tr><th>Kewajiban &amp; Ekuitas</th><th class="num">Saldo</th></tr></thead>
+        <tbody>
+          {% for row in reports.balance_sheet.liabilities %}
+          <tr><td><a class="table-link" href="{% url 'report_ledger' row.code %}?period={{ period }}">{{ row.code }} · {{ row.name }}</a></td><td class="num">{{ row.amount|money }}</td></tr>
+          {% endfor %}
+          <tr class="total-row"><td>Total Kewajiban</td><td class="num">{{ reports.balance_sheet.total_liabilities|money }}</td></tr>
+          {% for row in reports.balance_sheet.equity %}
+          <tr><td>{% if row.code != 'CURRENT_EARNINGS' %}<a class="table-link" href="{% url 'report_ledger' row.code %}?period={{ period }}">{{ row.code }} · {{ row.name }}</a>{% else %}<strong>{{ row.name }}</strong>{% endif %}</td><td class="num">{{ row.amount|money }}</td></tr>
+          {% endfor %}
+          <tr class="total-row"><td>Total Ekuitas</td><td class="num">{{ reports.balance_sheet.total_equity|money }}</td></tr>
+          <tr class="total-row"><td>Total Kewajiban + Ekuitas</td><td class="num">{{ reports.balance_sheet.total_liabilities_and_equity|money }}</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<section class="panel spaced" id="arus-kas">
+  <div class="panel-heading">
+    <div><h2>Ringkasan Arus Kas (buku besar)</h2><p>Mutasi akun BANK terposting selama {{ reports.period_label }}.</p></div>
+    <span class="pill pill-gray">Saldo akhir kas buku: {{ reports.cash_flow.closing_cash|money }}</span>
+  </div>
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead><tr><th>Kategori</th><th>Pos arus kas</th><th class="num">Masuk</th><th class="num">Keluar</th><th class="num">Bersih</th></tr></thead>
+      <tbody>
+        <tr><td colspan="4"><strong>Saldo awal kas buku besar</strong></td><td class="num strong">{{ reports.cash_flow.opening_cash|money }}</td></tr>
+        {% for row in reports.cash_flow.rows %}
+        <tr><td class="muted">{{ row.group }}</td><td>{{ row.label }}</td><td class="num">{{ row.inflow|money }}</td><td class="num">{{ row.outflow|money }}</td><td class="num strong">{{ row.net|money }}</td></tr>
+        {% empty %}
+        <tr><td colspan="5" class="muted">Belum ada jurnal kas pada periode ini.</td></tr>
+        {% endfor %}
+        <tr class="total-row"><td colspan="2">Total mutasi kas periode ini</td><td class="num">{{ reports.cash_flow.total_inflow|money }}</td><td class="num">{{ reports.cash_flow.total_outflow|money }}</td><td class="num">{{ reports.cash_flow.net_change|money }}</td></tr>
+        <tr class="total-row"><td colspan="4">Saldo akhir kas buku besar</td><td class="num">{{ reports.cash_flow.closing_cash|money }}</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="panel spaced" id="neraca-saldo">
+  <div class="panel-heading">
+    <div><h2>Rincian pembukuan (neraca saldo)</h2><p>Saldo setiap akun dari transaksi yang sudah dibukukan. Klik kode/nama akun untuk membuka Buku Besar.</p></div>
+    <span class="pill {% if reports.debit_total == reports.credit_total %}pill-green{% else %}pill-red{% endif %}">{% if reports.debit_total == reports.credit_total %}Debit = kredit{% else %}Perlu pemeriksaan{% endif %}</span>
+  </div>
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead><tr><th>Kode akun</th><th>Nama akun</th><th class="num">Debit</th><th class="num">Kredit</th></tr></thead>
+      <tbody>
+        {% for row in reports.trial_balance %}
+        <tr>
+          <td class="muted"><a class="table-link" href="{% url 'report_ledger' row.account.code %}?period={{ period }}">{{ row.account.code }}</a></td>
+          <td><a class="table-link" href="{% url 'report_ledger' row.account.code %}?period={{ period }}"><strong>{{ row.account.name }}</strong></a></td>
+          <td class="num">{{ row.debit|money }}</td>
+          <td class="num">{{ row.credit|money }}</td>
+        </tr>
+        {% empty %}
+        <tr><td colspan="4"><div class="empty-state"><span>{% include 'app/icons.html' with name='book' %}</span><h3>Belum ada jurnal dalam periode ini</h3><p>Jurnal terbentuk dari transaksi yang sudah disahkan dan diposting.</p><a class="button button-secondary" href="{% url 'sales' %}">Buka penjualan</a></div></td></tr>
+        {% endfor %}
+        {% if reports.trial_balance %}
+        <tr class="total-row"><td colspan="2">Total</td><td class="num">{{ reports.debit_total|money }}</td><td class="num">{{ reports.credit_total|money }}</td></tr>
+        {% endif %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endblock %}

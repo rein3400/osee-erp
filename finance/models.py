@@ -791,10 +791,16 @@ class Journal(ScopedModel):
     source_key = models.CharField(max_length=160)
     status = models.CharField(
         max_length=10,
-        choices=[("draft", "Draf"), ("posted", "Terposting")],
+        choices=[
+            ("draft", "Draf"),
+            ("posted", "Terposting"),
+            ("voided", "Draf dibatalkan"),
+        ],
         default="draft",
     )
     posted_at = models.DateTimeField(null=True, blank=True)
+    voided_at = models.DateTimeField(null=True, blank=True)
+    voided_reason = models.CharField(max_length=500, blank=True)
 
     class Meta:
         constraints = [
@@ -809,6 +815,21 @@ class Journal(ScopedModel):
         old = self._old()
         if old and old.status == "posted":
             raise ValidationError("Jurnal terposting tidak dapat diubah.")
+        if old and old.status == "voided":
+            raise ValidationError("Jurnal draf yang sudah dibatalkan tidak dapat diubah.")
+        if self.status == "voided":
+            if (
+                not old
+                or old.status != "draft"
+                or not getattr(self, "_service_transition", False)
+            ):
+                raise ValidationError(
+                    "Pembatalan jurnal draf hanya dapat dilakukan melalui layanan buku besar."
+                )
+            if not self.voided_reason or not self.voided_reason.strip():
+                raise ValidationError("Alasan pembatalan jurnal draf wajib diisi.")
+            if self.posted_at is not None:
+                raise ValidationError("Jurnal terposting tidak dapat dibatalkan sebagai draf.")
         if self.status == "posted":
             if not self.pk or not getattr(self, "_service_transition", False):
                 raise ValidationError(
@@ -837,6 +858,7 @@ class JournalLine(ScopedModel):
         AR = "AR", "Piutang usaha"
         DEFERRED_REVENUE = "DEFERRED_REVENUE", "Pendapatan diterima di muka"
         REVENUE = "REVENUE", "Pendapatan"
+        OTHER_INCOME = "OTHER_INCOME", "Pendapatan lain-lain / bunga bank"
         EXPENSE = "EXPENSE", "Beban"
         PREPAID = "PREPAID", "Biaya dibayar di muka"
         AP = "AP", "Utang usaha"
@@ -848,6 +870,7 @@ class JournalLine(ScopedModel):
         OWN_TAX_PAYABLE = "OWN_TAX_PAYABLE", "Utang pajak penghasilan perusahaan"
         TAX_RECEIVABLE = "TAX_RECEIVABLE", "Kredit pajak potongan pelanggan"
         TAX_EXPENSE = "TAX_EXPENSE", "Beban pajak penghasilan perusahaan"
+        BANK_INTEREST_TAX = "BANK_INTEREST_TAX", "Pajak bunga bank (PPh Final)"
         SUPPLIER_ADVANCE = "SUPPLIER_ADVANCE", "Uang muka pemasok"
 
     journal = models.ForeignKey(Journal, on_delete=models.PROTECT, related_name="lines")
@@ -945,6 +968,8 @@ class BankPosting(FinancialEvent):
             (value, label)
             for value, label in [
                 ("bank_fee", "Biaya bank"),
+                ("bank_interest", "Bunga bank / jasa giro"),
+                ("bank_interest_tax", "Pajak bunga bank (PPh Final)"),
                 ("owner_funding", "Setoran modal pemilik"),
                 ("transfer_out", "Transfer keluar"),
                 ("transfer_in", "Transfer masuk"),

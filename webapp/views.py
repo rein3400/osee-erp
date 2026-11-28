@@ -357,10 +357,17 @@ def dashboard(request):
             organization=org, year=period.year, month=period.month
         )
         balances = summary["balances"]
-        bank_lines = list(
-            BankTransaction.objects.filter(organization=org, date__lte=summary["end"])
+        unmatched = (
+            services.pending_bank_transactions(organization=org)
+            .filter(date__lte=summary["end"])
+            .count()
         )
-        unmatched = sum(1 for line in bank_lines if line.unallocated_amount != ZERO)
+        bank_balance_total = (
+            BankTransaction.objects.filter(
+                organization=org, date__lte=summary["end"]
+            ).aggregate(total=Sum("amount"))["total"]
+            or ZERO
+        )
         series = []
         for offset in range(5, -1, -1):
             month_number = period.year * 12 + period.month - 1 - offset
@@ -499,7 +506,7 @@ def dashboard(request):
     for invoice in recent:
         invoice.issue_date = invoice.date
     data = {
-        "bank_balance": sum((row.amount for row in bank_lines), ZERO),
+        "bank_balance": bank_balance_total,
         "receivables": balances["AR"],
         "payables": -balances["AP"],
         "revenue": summary["revenue"],
@@ -568,9 +575,6 @@ def sale_create(request):
                 data = dict(form.cleaned_data)
                 if data.get("unit_price") is None:
                     data.pop("unit_price", None)
-                data["number"] = next_number(
-                    request.organization, "INV", data["date"].year
-                )
                 invoice = services.create_invoice(
                     organization=request.organization, actor=request.user, **data
                 )
@@ -734,6 +738,30 @@ def bills(request):
         .select_related("supplier")
         .order_by("-date", "-pk")
     )
+    params = {}
+    query = request.GET.get("q", "").strip()[:100]
+    if query:
+        queryset = queryset.filter(
+            Q(number__icontains=query)
+            | Q(supplier_reference__icontains=query)
+            | Q(supplier__name__icontains=query)
+        )
+        params["q"] = query
+    status = request.GET.get("status", "")
+    if status in {"draft", "approved"}:
+        queryset = queryset.filter(status=status)
+        params["status"] = status
+    tax_status = request.GET.get("tax_status", "")
+    if tax_status in {"review", "pending", "reviewed"}:
+        queryset = queryset.filter(tax_status=tax_status)
+        params["tax_status"] = tax_status
+    elif tax_status == "unreviewed":
+        queryset = queryset.exclude(tax_status="reviewed")
+        params["tax_status"] = "unreviewed"
+    category = request.GET.get("category", "")
+    if category in {"expense", "prepayment", "provider"}:
+        queryset = queryset.filter(category=category)
+        params["category"] = category
     page = Paginator(queryset, 50).get_page(request.GET.get("page"))
     return render(
         request,
@@ -741,6 +769,11 @@ def bills(request):
         {
             "bills": page.object_list,
             "page_obj": page,
+            "q": query,
+            "selected_status": status,
+            "selected_tax_status": tax_status,
+            "selected_category": category,
+            "pagination_query": urlencode(params),
             "active_nav": "bills",
             "can_write": request.membership.role in {"owner", "finance"},
         },
@@ -869,11 +902,93 @@ def bank(request):
     return _bank_page(request)
 
 
+def _parse_search_amount(raw: str):
+    cleaned = raw.strip().replace(" ", "")
+    if cleaned.lower().startswith("rp"):
+        cleaned = cleaned[2:].lstrip(". ")
+    if not cleaned:
+        return None
+    normalized = None
+    if "," in cleaned and "." in cleaned:
+        normalized = cleaned.replace(".", "").replace(",", ".")
+    elif "," in cleaned:
+        normalized = cleaned.replace(",", ".")
+    elif cleaned.count(".") >= 1 and all(
+        part.isdigit() for part in cleaned.split(".")
+    ):
+        parts = cleaned.split(".")
+        if len(parts[-1]) == 3:
+            normalized = "".join(parts)
+        elif len(parts) == 2 and len(parts[-1]) <= 2:
+            normalized = cleaned
+    elif cleaned.lstrip("-").isdigit():
+        normalized = cleaned
+    if not normalized:
+        return None
+    try:
+        value = abs(Decimal(normalized)).quantize(Decimal("0.01"))
+        return value if value > ZERO else None
+    except (InvalidOperation, ValueError):
+        return None
+
+
+def _rank_match_candidates(line, documents, *, is_invoice: bool):
+    """Score candidate open invoices/bills for a bank line without auto-posting."""
+    rem = abs(line.remaining_amount or ZERO)
+    haystack = f"{line.description} {line.reference}".casefold()
+    scored = []
+    for doc in documents:
+        score = 0
+        badges = []
+        number = (doc.number or "").strip()
+        if number and number.casefold() in haystack:
+            score += 100
+            badges.append("Cocok nomor")
+        if not is_invoice:
+            sup_ref = (getattr(doc, "supplier_reference", "") or "").strip()
+            if sup_ref and len(sup_ref) >= 3 and sup_ref.casefold() in haystack:
+                score += 90
+                badges.append("Cocok ref")
+        outstanding = doc.outstanding_amount
+        if rem > ZERO and outstanding == rem:
+            score += 60
+            badges.append("Cocok nominal")
+        party_name = (
+            doc.party.name if is_invoice else doc.supplier.name
+        ).casefold()
+        tokens = [tok for tok in party_name.split() if len(tok) >= 3]
+        if tokens and any(tok in haystack for tok in tokens):
+            score += 35
+            if "Cocok nominal" not in badges and "Cocok nomor" not in badges:
+                badges.append("Saran nama")
+        if abs((line.date - doc.date).days) <= 14:
+            score += 10
+        badge = " · ".join(badges[:2])
+        scored.append((-score, abs(outstanding - rem), -doc.date.toordinal(), doc, badge))
+    scored.sort(key=lambda item: (item[0], item[1], item[2], item[3].pk))
+    return [{"doc": item[3], "badge": item[4], "score": -item[0]} for item in scored]
+
+
 def _bank_parameters(request):
-    """Only retain the bank list's own status/page, never a supplied return URL."""
+    """Only retain validated bank list filter/page parameters, never arbitrary URLs."""
     params = {}
-    if request.GET.get("status") == "unmatched":
-        params["status"] = "unmatched"
+    status = request.GET.get("status", "")
+    if status in {"unmatched", "matched"}:
+        params["status"] = status
+    direction = request.GET.get("direction", "")
+    if direction in {"in", "out"}:
+        params["direction"] = direction
+    account = request.GET.get("account", "")
+    if account.isascii() and account.isdecimal() and len(account) <= 18 and int(account) > 0:
+        params["account"] = str(int(account))
+    month = request.GET.get("month", "").strip()
+    if len(month) == 7 and month[4] == "-" and month[:4].isdigit() and month[5:].isdigit():
+        year_val, month_val = int(month[:4]), int(month[5:])
+        if 2000 <= year_val <= 2200 and 1 <= month_val <= 12:
+            params["month"] = f"{year_val:04d}-{month_val:02d}"
+    query = request.GET.get("q", "").strip()[:100]
+    if query:
+        params["q"] = query
     page = request.GET.get("page", "")
     if page.isascii() and page.isdecimal() and len(page) <= 9 and int(page) > 0:
         params["page"] = str(int(page))
@@ -885,6 +1000,7 @@ def _bank_page(request, *, failed_line=None, errors=None, failed_document=None):
 
     org = request.organization
     params = _bank_parameters(request)
+    accounts_qs = BankAccount.objects.filter(organization=org)
     all_lines = (
         BankTransaction.objects.filter(organization=org)
         .select_related("account")
@@ -903,11 +1019,35 @@ def _bank_page(request, *, failed_line=None, errors=None, failed_document=None):
         unmatched_count = pending.count()
     except ValidationError:
         pending, unmatched_count, source_held = None, None, True
-    filtered = (
-        all_lines.filter(pk__in=pending.values("pk"))
-        if pending is not None and params.get("status") == "unmatched"
-        else all_lines
-    )
+
+    filtered = all_lines
+    if pending is not None and params.get("status") == "unmatched":
+        filtered = filtered.filter(pk__in=pending.values("pk"))
+    elif pending is not None and params.get("status") == "matched":
+        filtered = filtered.exclude(pk__in=pending.values("pk"))
+    if params.get("direction") == "in":
+        filtered = filtered.filter(amount__gt=ZERO)
+    elif params.get("direction") == "out":
+        filtered = filtered.filter(amount__lt=ZERO)
+    if params.get("account"):
+        account_id = int(params["account"])
+        if accounts_qs.filter(pk=account_id).exists():
+            filtered = filtered.filter(account_id=account_id)
+        else:
+            params.pop("account", None)
+    if params.get("month"):
+        yr, mo = map(int, params["month"].split("-"))
+        month_start = date(yr, mo, 1)
+        month_end = date(yr, mo, calendar.monthrange(yr, mo)[1])
+        filtered = filtered.filter(date__range=(month_start, month_end))
+    if params.get("q"):
+        q_text = params["q"]
+        q_filter = Q(description__icontains=q_text) | Q(reference__icontains=q_text)
+        parsed_amt = _parse_search_amount(q_text)
+        if parsed_amt is not None:
+            q_filter |= Q(amount=parsed_amt) | Q(amount=-parsed_amt)
+        filtered = filtered.filter(q_filter)
+
     page = Paginator(filtered, 50).get_page(params.get("page"))
     lines = list(page.object_list)
     if failed_line and not any(line.pk == failed_line.pk for line in lines):
@@ -968,6 +1108,20 @@ def _bank_page(request, *, failed_line=None, errors=None, failed_document=None):
             and line.remaining_amount != ZERO
             and request.membership.role in {"owner", "finance"}
         )
+        line.ranked_invoices = (
+            _rank_match_candidates(line, invoices, is_invoice=True)
+            if line.can_match and invoices
+            else []
+        )
+        line.ranked_bills = (
+            _rank_match_candidates(line, open_bills, is_invoice=False)
+            if line.can_match_bill and open_bills
+            else []
+        )
+        top_list = line.ranked_invoices or line.ranked_bills
+        line.top_suggestion = (
+            top_list[0] if top_list and top_list[0]["score"] >= 35 else None
+        )
         if failed_line and line.pk == failed_line.pk:
             line.match_errors = errors
             line.match_amount = request.POST.get("amount", "")
@@ -981,6 +1135,7 @@ def _bank_page(request, *, failed_line=None, errors=None, failed_document=None):
                 b.pk == failed_document.pk for b in open_bills
             ):
                 line.match_unavailable_bill = failed_document
+    pagination_params = {k: v for k, v in params.items() if k != "page"}
     return render(
         request,
         "app/bank.html",
@@ -993,8 +1148,14 @@ def _bank_page(request, *, failed_line=None, errors=None, failed_document=None):
             "transactions": lines,
             "page_obj": page,
             "selected_status": params.get("status", ""),
+            "selected_direction": params.get("direction", ""),
+            "selected_account": params.get("account", ""),
+            "selected_month": params.get("month", ""),
+            "q": params.get("q", ""),
+            "has_filters": bool(pagination_params),
             "bank_query": urlencode(params),
-            "accounts": BankAccount.objects.filter(organization=org),
+            "pagination_query": urlencode(pagination_params),
+            "accounts": accounts_qs,
             "unmatched_count": unmatched_count,
             "bank_source_held": source_held,
             "open_invoices": invoices,
@@ -1366,6 +1527,25 @@ def reports(request):
         }
         for code, value in summary["balances"].items()
     ]
+    from finance.reporting import (
+        build_balance_sheet,
+        build_cash_flow_summary,
+        build_income_statement,
+    )
+
+    income_statement = build_income_statement(
+        organization=request.organization,
+        start=summary["start"],
+        end=summary["end"],
+    )
+    balance_sheet = build_balance_sheet(
+        organization=request.organization, as_of=summary["end"]
+    )
+    cash_flow = build_cash_flow_summary(
+        organization=request.organization,
+        start=summary["start"],
+        end=summary["end"],
+    )
     context = {
         "period_label": date_format(period, "F Y"),
         "revenue": summary["revenue"],
@@ -1374,7 +1554,14 @@ def reports(request):
         "receivables": summary["balances"]["AR"],
         "payables": -summary["balances"]["AP"],
         "trial_balance": trial,
+        "income_statement": income_statement,
+        "balance_sheet": balance_sheet,
+        "cash_flow": cash_flow,
         "exports": [
+            {
+                "label": "Laporan lengkap XLSX",
+                "url": reverse("report_export") + f"?period={period:%Y-%m}&kind=xlsx",
+            },
             {
                 "label": "Neraca saldo CSV",
                 "url": reverse("report_export") + f"?period={period:%Y-%m}&kind=trial",
@@ -1468,15 +1655,73 @@ def _safe_csv(value):
 
 
 @organization_required
+def report_ledger(request, account):
+    if account not in JournalLine.Account.values:
+        raise Http404("Kode akun tidak ditemukan.")
+    try:
+        period = _period(request)
+    except ValidationError as exc:
+        _error(request, exc)
+        return redirect("reports")
+    from finance.reporting import build_general_ledger
+
+    start = date(period.year, period.month, 1)
+    end = date(period.year, period.month, calendar.monthrange(period.year, period.month)[1])
+    ledger = build_general_ledger(
+        organization=request.organization,
+        start=start,
+        end=end,
+        account_code=account,
+    )
+    page = Paginator(ledger["entries"], 100).get_page(request.GET.get("page"))
+    period_str = period.strftime("%Y-%m")
+    return render(
+        request,
+        "app/report_ledger.html",
+        {
+            "ledger": ledger,
+            "entries": page.object_list,
+            "page_obj": page,
+            "period": period_str,
+            "period_label": date_format(period, "F Y"),
+            "pagination_query": urlencode({"period": period_str}),
+            "active_nav": "reports",
+        },
+    )
+
+
+@organization_required
 def report_export(request):
     try:
         period = _period(request)
     except ValidationError:
         return HttpResponse("Periode tidak valid.", status=400)
     kind = request.GET.get("kind", "trial")
-    if kind not in {"trial", "journal"}:
+    if kind not in {"trial", "journal", "xlsx"}:
         return HttpResponse("Jenis laporan tidak valid.", status=400)
     org = request.organization
+    if kind == "xlsx":
+        from finance.reporting import export_report_xlsx
+
+        payload = export_report_xlsx(
+            organization=org, year=period.year, month=period.month
+        )
+        response = HttpResponse(
+            payload,
+            content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+        response["Content-Disposition"] = (
+            f'attachment; filename="osee-laporan-{period:%Y-%m}.xlsx"'
+        )
+        response["Cache-Control"] = "private, no-store"
+        response["X-Content-Type-Options"] = "nosniff"
+        record(
+            org,
+            request.user,
+            "finance.report.exported",
+            detail={"kind": kind, "period": period.strftime("%Y-%m")},
+        )
+        return response
     summary = services.monthly_summary(
         organization=org, year=period.year, month=period.month
     )
@@ -1608,6 +1853,9 @@ def member_create(request):
                 organization=request.organization,
                 user=user,
                 role=form.cleaned_data["role"],
+            )
+            AccountSecurity.objects.update_or_create(
+                user=user, defaults={"require_password_change": True}
             )
             record(
                 request.organization,

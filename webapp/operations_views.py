@@ -87,12 +87,12 @@ OPERATIONS = {
         "description": "Pilih transfer pajak yang sudah terjadi. Pembayaran boleh sebagian dan dibatasi sisa utang. Pencocokan bank belum membuktikan penerimaan pajak atau pelaporan resmi.",
     },
     "bank_adjustment": {
-        "title": "Catat biaya bank / setoran modal",
+        "title": "Catat bunga / biaya bank & penyesuaian",
         "source": BankTransaction,
         "argument": "transaction",
         "fields": ["kind", "amount", "reference", "evidence"],
         "service": services.reconcile_bank_adjustment,
-        "description": "Cocokkan sebagian atau seluruh mutasi dengan biaya bank. Setoran modal memerlukan Owner/Direktur.",
+        "description": "Cocokkan sebagian atau seluruh mutasi dengan biaya bank, bunga bank / jasa giro, pajak bunga bank (PPh Final), atau setoran modal (khusus Owner/Direktur).",
     },
     "bank_transfer": {
         "title": "Cocokkan transfer antarrekening",
@@ -245,10 +245,21 @@ def _operation_form(request, name, source):
         )
 
     def kind_field():
-        choices = [("bank_fee", "Biaya bank")]
+        choices = [
+            ("bank_fee", "Biaya bank"),
+            ("bank_interest", "Bunga bank / jasa giro"),
+            ("bank_interest_tax", "Pajak bunga bank (PPh Final)"),
+        ]
         if request.membership.role == "owner":
             choices.append(("owner_funding", "Setoran modal pemilik"))
-        return forms.ChoiceField(label="Jenis transaksi", choices=choices)
+        default_kind = (
+            "bank_interest"
+            if isinstance(source, BankTransaction) and source.amount > 0
+            else "bank_fee"
+        )
+        return forms.ChoiceField(
+            label="Jenis transaksi", choices=choices, initial=default_kind
+        )
 
     def bank_choice_field(field_name):
         positive = field_name == "incoming" or (

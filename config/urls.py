@@ -2,6 +2,7 @@ from django.contrib.auth.views import LogoutView
 from django.urls import include, path
 
 from config.health import readiness_response
+from operations import api_intake as operations_api_intake
 from taxes import views as tax_views
 from webapp import import_views, views
 
@@ -44,6 +45,7 @@ urlpatterns = [
     path("prices/<int:pk>/replace/", views.price_replace, name="price_replace"),
     path("products/new/", views.product_create, name="product_create"),
     path("reports/", views.reports, name="reports"),
+    path("reports/ledger/<str:account>/", views.report_ledger, name="report_ledger"),
     path("reports/export/", views.report_export, name="report_export"),
     path("reports/document/", views.report_pdf, name="report_pdf"),
     path("reports/close/", views.close_month, name="close_month"),
@@ -57,6 +59,11 @@ urlpatterns = [
     path("tax/chat/", tax_views.chat, name="chat"),
     path("tax/", include("taxes.urls")),
     path("evidence/", include("evidence.urls")),
+    path(
+        "api/v1/intake/registrations/",
+        operations_api_intake.api_intake_registrations,
+        name="api_intake_registrations",
+    ),
     path("health/", views.health, name="health"),
     path("ready/", readiness_response, name="readiness"),
     path("imports/", import_views.overview, name="imports_overview"),

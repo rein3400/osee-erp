@@ -97,6 +97,49 @@ dc ps
 
 If creation fails, keep the last verified backup and investigate; a failed run is never a new restore point. Restart the original application after the attempt because creating a backup does not modify its business records. Upload the successful archive to the approved encrypted off-host destination and verify its returned/downloaded bytes before marking the off-host backup complete. Retention, alerting and scheduler ownership must be configured on the chosen server; no external destination is guessed or provisioned here.
 
+### Encrypted off-host backup transport (Cloudflare R2 / AWS S3 / Backblaze B2)
+
+`scripts/backup_offhost.py` adds authenticated AES-256-GCM encryption and pure-Python S3v4 upload/readback verification on top of `scripts/backup.py` without extra third-party dependencies:
+
+```bash
+# 1. Generate a 256-bit key once on the host and store a copy in the operator vault:
+python -m scripts.backup_offhost keygen deploy/secrets/backup-encryption-key
+
+# 2. Encrypt, upload, and verify ciphertext SHA-256 readback:
+BACKUP_S3_ENDPOINT="https://<account>.r2.cloudflarestorage.com" \
+BACKUP_S3_BUCKET="osee-erp-backups" \
+BACKUP_S3_REGION="auto" \
+BACKUP_S3_ACCESS_KEY_FILE="deploy/secrets/backup-s3-access-key" \
+BACKUP_S3_SECRET_KEY_FILE="deploy/secrets/backup-s3-secret-key" \
+python -m scripts.backup_offhost upload /backups/osee-YYYYMMDD-HHMM.zip \
+  --object-key "prod/2026/osee-YYYYMMDD-HHMM.zip.enc" \
+  --key-file deploy/secrets/backup-encryption-key
+
+# 3. Off-host restore drill (download -> verify SHA-256 -> decrypt -> backup.verify_backup):
+python -m scripts.backup_offhost download-verify \
+  --object-key "prod/2026/osee-YYYYMMDD-HHMM.zip.enc" \
+  /tmp/drill-decrypted.zip \
+  --key-file deploy/secrets/backup-encryption-key \
+  --expected-sha256 "<recorded-ciphertext-sha256>"
+```
+
+### Offline deployment readiness preflight (Domain / Caddy / OpenRouter / Off-host Backup)
+
+Before deploying to a production host, validate `deploy/.env`, `deploy/Caddyfile`, and secret files offline without making network calls:
+
+```bash
+python -m scripts.check_deploy_readiness \
+  --env-file deploy/.env \
+  --caddyfile deploy/Caddyfile \
+  --secrets-dir deploy/secrets
+```
+
+Pass `--allow-preview-domain` only for non-production preview checks (`*.sslip.io`).
+
+### OSGLI (`ibt.osee.co.id`) registration intake bridge
+
+Owner can mint a scoped HMAC integration key in **Pesanan & Peserta → Impor pendaftaran → Kunci Integrasi API** (`/operations/intake/keys/`). Configure `OSEE_ERP_INTAKE_URL`, `OSEE_ERP_KEY_ID`, `OSEE_ERP_SECRET`, and `OSEE_ERP_SOURCE=osgli-ibt` on `osgli`, run `migrations/005_erp_intake_outbox.sql`, and schedule `php cron/sync_erp_intake.php`. Incoming requests hit `POST /api/v1/intake/registrations/` and stage rows into pre-mapped `IntakeBatch` / `IntakeRow` records for manual Finance/Operations review without posting journals or marking invoices paid.
+
 For a local SQLite backup, stop its launcher first and use explicit source paths:
 
 ```powershell

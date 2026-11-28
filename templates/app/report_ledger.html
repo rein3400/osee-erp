@@ -1,0 +1,66 @@
+{% extends 'base.html' %}{% load finance_format %}{% block title %}Buku Besar · {{ ledger.account_name }}{% endblock %}{% block content %}
+<div class="page-heading">
+  <div>
+    <div class="eyebrow">BUKU BESAR AKUN</div>
+    <h1>{{ ledger.account_code }} — {{ ledger.account_name }}<span class="heading-dot">.</span></h1>
+    <p>Periode {{ period_label }} · Saldo normal: {{ ledger.normal_side }}.</p>
+  </div>
+  <div class="heading-actions">
+    <form class="period-form" method="get" action="{% url 'report_ledger' ledger.account_code %}">
+      <label for="ledger-period">Periode</label>
+      <input id="ledger-period" type="month" name="period" value="{{ period }}" required>
+      <button class="button button-secondary" type="submit">Tampilkan</button>
+    </form>
+    <a class="button button-secondary" href="{% url 'reports' %}?period={{ period }}">← Kembali ke laporan</a>
+  </div>
+</div>
+<div class="report-grid">
+  <article class="panel report-stat"><h3>Saldo awal periode</h3><strong>{{ ledger.opening_balance|money }}</strong><p>Sebelum {{ period_label }}</p></article>
+  <article class="panel report-stat"><h3>Mutasi debit / kredit</h3><strong>{{ ledger.total_debit|money }}</strong><p>Kredit: {{ ledger.total_credit|money }}</p></article>
+  <article class="panel report-stat"><h3>Saldo akhir periode</h3><strong class="green-text">{{ ledger.closing_balance|money }}</strong><p>Akhir {{ period_label }}</p></article>
+</div>
+<section class="panel">
+  <div class="panel-heading">
+    <div><h2>Rincian jurnal terposting</h2><p>{{ page_obj.paginator.count }} baris jurnal pada periode ini.</p></div>
+  </div>
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th>Tanggal</th>
+          <th>Referensi jurnal</th>
+          <th>Keterangan</th>
+          <th class="num">Debit</th>
+          <th class="num">Kredit</th>
+          <th class="num">Saldo berjalan</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td colspan="5"><strong>Saldo awal sebelum periode</strong></td>
+          <td class="num strong">{{ ledger.opening_balance|money }}</td>
+        </tr>
+        {% for entry in entries %}
+        <tr>
+          <td class="nowrap">{{ entry.date|iddate }}</td>
+          <td class="muted">{{ entry.source_key }}</td>
+          <td>{{ entry.description }}</td>
+          <td class="num">{{ entry.debit|money }}</td>
+          <td class="num">{{ entry.credit|money }}</td>
+          <td class="num strong">{{ entry.balance|money }}</td>
+        </tr>
+        {% empty %}
+        <tr><td colspan="6"><div class="empty-state"><h3>Tidak ada mutasi jurnal pada periode ini</h3><p>Saldo akhir sama dengan saldo awal periode.</p></div></td></tr>
+        {% endfor %}
+        <tr class="total-row">
+          <td colspan="3">Total periode &amp; saldo akhir</td>
+          <td class="num">{{ ledger.total_debit|money }}</td>
+          <td class="num">{{ ledger.total_credit|money }}</td>
+          <td class="num">{{ ledger.closing_balance|money }}</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+  {% include 'app/pagination.html' %}
+</section>
+{% endblock %}
